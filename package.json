@@ -1,0 +1,59 @@
+{
+  "name": "ghisohang-windows",
+  "version": "1.0.0",
+  "description": "Ghi Sổ Hàng - Phần mềm quản lý bán hàng trên Windows",
+  "main": "electron/main.cjs",
+  "private": true,
+  "scripts": {
+    "setup": "node setup-windows.mjs",
+    "start": "electron .",
+    "build": "electron-builder --win --x64",
+    "build:portable": "electron-builder --win portable --x64"
+  },
+  "devDependencies": {
+    "electron": "^32.2.5",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "vn.ghisohang.desktop",
+    "productName": "Ghi So Hang",
+    "artifactName": "GhiSoHang-Setup-${version}-${arch}.${ext}",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "electron/**/*",
+      "app/**/*"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "requestedExecutionLevel": "asInvoker"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Ghi Sổ Hàng",
+      "deleteAppDataOnUninstall": false
+    },
+    "portable": {
+      "artifactName": "GhiSoHang-Portable-${version}-${arch}.${ext}"
+    }
+  }
+}
