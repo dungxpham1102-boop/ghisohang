@@ -24,7 +24,8 @@
     },
     "files": [
       "electron/**/*",
-      "app/**/*"
+      "app/**/*",
+      "build/*.ico"
     ],
     "win": {
       "target": [

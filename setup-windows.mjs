@@ -94,29 +94,47 @@ function wrapPngAsIco(pngBuffers) {
   return Buffer.concat([header, ...dirEntries, ...pngBuffers.map((p) => p.buf)]);
 }
 
+function extractBase64PngFromHtml(html) {
+  const mMan = html.match(/<link\s+rel=["']manifest["'][^>]*href=["']data:application\/manifest\+json;base64,([^"']+)["']/i);
+  if (mMan) {
+    try {
+      const man = JSON.parse(Buffer.from(mMan[1], "base64").toString("utf8"));
+      const src = man && Array.isArray(man.icons) && man.icons[0] && man.icons[0].src;
+      if (src && src.startsWith("data:image/png;base64,")) {
+        return Buffer.from(src.slice("data:image/png;base64,".length), "base64");
+      }
+    } catch (_) {}
+  }
+  const mIcon = html.match(/<link\s+rel=["']icon["'][^>]*href=["']data:image\/png;base64,([^"']+)["']/i);
+  if (mIcon) return Buffer.from(mIcon[1], "base64");
+  return null;
+}
+
 function buildAppIcon() {
   fs.mkdirSync(buildDir, { recursive: true });
   const icoPath = path.join(buildDir, "icon.ico");
+  const pngOutPath = path.join(buildDir, "icon.png");
   if (fs.existsSync(icoPath)) return;
 
   const html = fs.readFileSync(indexPath, "utf8");
-  const m = html.match(/<link\s+rel=["']icon["'][^>]*href=["']data:image\/png;base64,([^"']+)["']/i);
-  if (!m) {
+  const pngBuf = extractBase64PngFromHtml(html);
+  if (!pngBuf) {
     console.warn("Không tìm thấy icon base64 trong app/index.html.");
     return;
   }
 
   const rawPngPath = path.join(buildDir, "icon-raw.png");
-  fs.writeFileSync(rawPngPath, Buffer.from(m[1], "base64"));
+  fs.writeFileSync(rawPngPath, pngBuf);
 
   if (process.platform === "win32") {
+    const p16 = path.join(buildDir, "icon-16.png");
     const p32 = path.join(buildDir, "icon-32.png");
     const p48 = path.join(buildDir, "icon-48.png");
     const p256 = path.join(buildDir, "icon-256.png");
     const psCmd = `
 Add-Type -AssemblyName System.Drawing
 $src = [System.Drawing.Image]::FromFile('${rawPngPath.replace(/'/g, "''")}')
-foreach ($pair in @(@(32,'${p32.replace(/'/g, "''")}'), @(48,'${p48.replace(/'/g, "''")}'), @(256,'${p256.replace(/'/g, "''")}'))) {
+foreach ($pair in @(@(16,'${p16.replace(/'/g, "''")}'), @(32,'${p32.replace(/'/g, "''")}'), @(48,'${p48.replace(/'/g, "''")}'), @(256,'${p256.replace(/'/g, "''")}'))) {
   $sz = $pair[0]; $out = $pair[1]
   $bmp = New-Object System.Drawing.Bitmap($sz, $sz)
   $g = [System.Drawing.Graphics]::FromImage($bmp)
@@ -133,13 +151,16 @@ $src.Dispose()
       execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", psCmd], {
         stdio: "inherit",
       });
+      const buf256 = fs.readFileSync(p256);
       const icoBuf = wrapPngAsIco([
+        { size: 16, buf: fs.readFileSync(p16) },
         { size: 32, buf: fs.readFileSync(p32) },
         { size: 48, buf: fs.readFileSync(p48) },
-        { size: 256, buf: fs.readFileSync(p256) },
+        { size: 256, buf: buf256 },
       ]);
       fs.writeFileSync(icoPath, icoBuf);
-      for (const tmp of [rawPngPath, p32, p48, p256]) {
+      fs.writeFileSync(pngOutPath, buf256);
+      for (const tmp of [rawPngPath, p16, p32, p48, p256]) {
         try {
           fs.unlinkSync(tmp);
         } catch (_) {}
