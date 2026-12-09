@@ -7,8 +7,8 @@
   "scripts": {
     "setup": "node setup-windows.mjs",
     "start": "electron .",
-    "build": "electron-builder --win --x64",
-    "build:portable": "electron-builder --win portable --x64"
+    "build": "electron-builder --win --x64 --publish never",
+    "build:portable": "electron-builder --win portable --x64 --publish never"
   },
   "devDependencies": {
     "electron": "^32.2.5",

@@ -83,17 +83,28 @@ function readStoreFileSafe() {
       if (!raw || !raw.trim()) continue;
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        return parsed;
+        return raw;
       }
     } catch (_) {}
   }
-  return {};
+  return '{}';
 }
 
 async function atomicWriteStore(snapshot) {
   const { dir, primary, backup, temp } = getStorePaths();
   fs.mkdirSync(dir, { recursive: true });
-  const payload = JSON.stringify(snapshot && typeof snapshot === 'object' ? snapshot : {});
+  let payload;
+  if (typeof snapshot === 'string') {
+    const parsed = JSON.parse(snapshot);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('Invalid store JSON string');
+    }
+    payload = snapshot;
+  } else if (snapshot && typeof snapshot === 'object' && !Array.isArray(snapshot)) {
+    payload = JSON.stringify(snapshot);
+  } else {
+    throw new Error('Invalid store snapshot');
+  }
 
   fs.writeFileSync(temp, payload, 'utf8');
   if (fs.existsSync(primary)) {
