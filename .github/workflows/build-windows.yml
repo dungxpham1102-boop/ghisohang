@@ -30,6 +30,7 @@ jobs:
         run: npm run build
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Upload Windows EXE artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -45,6 +46,11 @@ jobs:
           $files = @(Get-ChildItem -Path "dist" -Filter "*.exe" | ForEach-Object { $_.FullName })
           if ($files.Count -eq 0) {
             throw "Khong tim thay file .exe trong thu muc dist"
+          }
+          foreach ($extra in @("dist-update\app-update.json", "dist-update\app-bundle.html")) {
+            if (Test-Path $extra) {
+              $files += (Resolve-Path $extra).Path
+            }
           }
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
