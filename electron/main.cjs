@@ -5,10 +5,12 @@ const {
   BrowserWindow,
   dialog,
   ipcMain,
+  net: electronNet,
   protocol,
   session,
   shell,
 } = require('electron');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const net = require('node:net');
 const path = require('node:path');
@@ -16,6 +18,15 @@ const { sendRawBytesToPrinter, shutdownRawPrinter } = require('./raw-printer.cjs
 
 const APP_DIR = path.resolve(__dirname, '..', 'app');
 const ESC_DRAWER_PULSE = Buffer.from([0x1b, 0x70, 0x00, 0x19, 0xfa]);
+let PKG_META = {};
+try {
+  PKG_META = JSON.parse(fs.readFileSync(path.resolve(__dirname, '..', 'package.json'), 'utf8'));
+} catch (_) {}
+const APP_ID = (PKG_META.build && PKG_META.build.appId) || 'vn.ghisohang.desktop';
+const WINDOW_TITLE =
+  (PKG_META.build && PKG_META.build.nsis && PKG_META.build.nsis.shortcutName) ||
+  (PKG_META.build && PKG_META.build.productName) ||
+  'Ghi Sổ Hàng';
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -181,12 +192,215 @@ function sendBytesOverTcp({ host, port, buffer, timeoutMs = 6000 }) {
   });
 }
 
+let currentLoadUsedHotUpdate = false;
+let currentHotSha256 = null;
+let brokenHotSha256 = null;
+
+function getUpdateConfig() {
+  const upd = (PKG_META && PKG_META.gshUpdate) || {};
+  const isOffline = APP_ID === 'vn.ghisohang.offline.desktop';
+  const defaultRepo = isOffline ? 'dungxpham1102-boop/ghisohang-offline' : 'dungxpham1102-boop/ghisohang';
+  const defaultSetup = isOffline ? 'GhiSoHang-Offline-Setup-1.0.0-x64.exe' : 'GhiSoHang-Setup-1.0.0-x64.exe';
+  const rawRepo = String(upd.repo || defaultRepo).trim();
+  const repo = /^[a-zA-Z0-9._-]+\/[a-zA-Z0-9._-]+$/.test(rawRepo) ? rawRepo : defaultRepo;
+  const rawSetup = String(upd.setupAssetName || defaultSetup).trim();
+  const setupAssetName = /^[a-zA-Z0-9._-]+\.exe$/i.test(rawSetup) ? rawSetup : defaultSetup;
+  const shellVersion = Number.parseInt(String(upd.shellVersion || 1), 10) || 1;
+  const version = String((PKG_META && PKG_META.version) || '1.0.0');
+  return { repo, setupAssetName, shellVersion, version };
+}
+
+function getUpdatePaths() {
+  const dir = path.join(app.getPath('userData'), 'app-updates');
+  return {
+    dir,
+    bundle: path.join(dir, 'index.html'),
+    meta: path.join(dir, 'meta.json'),
+    temp: path.join(dir, 'index.html.tmp'),
+  };
+}
+
+function readJsonSafe(filePath) {
+  try {
+    if (!fs.existsSync(filePath)) return null;
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function clearHotUpdateFiles() {
+  const { bundle, meta, temp } = getUpdatePaths();
+  for (const p of [bundle, meta, temp]) {
+    try {
+      if (fs.existsSync(p)) fs.unlinkSync(p);
+    } catch (_) {}
+  }
+}
+
+function resolveActiveIndexFile() {
+  const cfg = getUpdateConfig();
+  const bundledPath = path.join(APP_DIR, 'index.html');
+  const bundledMeta = readJsonSafe(path.join(APP_DIR, 'build-meta.json'));
+  const { bundle, meta: hotMetaPath } = getUpdatePaths();
+  const hotMeta = readJsonSafe(hotMetaPath);
+
+  if (hotMeta && fs.existsSync(bundle)) {
+    const hotSha = String(hotMeta.sha256 || '').toLowerCase();
+    const validSha = /^[a-f0-9]{64}$/.test(hotSha);
+    const sameShell = Number(hotMeta.shellVersion || 0) === cfg.shellVersion;
+    const hotBuiltMs = Date.parse(String(hotMeta.builtAt || ''));
+    const bundledBuiltMs = bundledMeta && bundledMeta.builtAt ? Date.parse(String(bundledMeta.builtAt)) : 0;
+    const bundledIsNewerOrSame =
+      (bundledMeta && bundledMeta.sha256 && bundledMeta.sha256 === hotSha) ||
+      (Number.isFinite(bundledBuiltMs) && bundledBuiltMs > 0 && (!Number.isFinite(hotBuiltMs) || bundledBuiltMs >= hotBuiltMs));
+
+    if (!validSha || !sameShell || (brokenHotSha256 && brokenHotSha256 === hotSha) || bundledIsNewerOrSame) {
+      clearHotUpdateFiles();
+    } else {
+      return {
+        filePath: bundle,
+        isHotUpdate: true,
+        sha256: hotSha,
+        version: String(hotMeta.version || cfg.version),
+        builtAt: String(hotMeta.builtAt || ''),
+      };
+    }
+  }
+
+  let bundledSha = bundledMeta && /^[a-f0-9]{64}$/.test(String(bundledMeta.sha256 || ''))
+    ? String(bundledMeta.sha256).toLowerCase()
+    : '';
+  if (!bundledSha && fs.existsSync(bundledPath)) {
+    try {
+      bundledSha = crypto.createHash('sha256').update(fs.readFileSync(bundledPath)).digest('hex');
+    } catch (_) {}
+  }
+  return {
+    filePath: bundledPath,
+    isHotUpdate: false,
+    sha256: bundledSha,
+    version: String((bundledMeta && bundledMeta.version) || cfg.version),
+    builtAt: String((bundledMeta && bundledMeta.builtAt) || ''),
+  };
+}
+
+function isAllowedGitHubHttpsUrl(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl || ''));
+    if (u.protocol !== 'https:') return false;
+    const host = u.hostname.toLowerCase();
+    return host === 'github.com' || host.endsWith('.githubusercontent.com');
+  } catch (_) {
+    return false;
+  }
+}
+
+async function fetchTrustedReleaseAsset(initialUrl, { maxBytes = 32 * 1024 * 1024, timeoutMs = 20000 } = {}) {
+  let currentUrl = String(initialUrl || '');
+  for (let hop = 0; hop < 8; hop++) {
+    if (!isAllowedGitHubHttpsUrl(currentUrl)) {
+      throw new Error('Địa chỉ tải bản cập nhật không hợp lệ.');
+    }
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    let res;
+    try {
+      res = await electronNet.fetch(currentUrl, {
+        method: 'GET',
+        redirect: 'manual',
+        cache: 'no-store',
+        headers: {
+          'User-Agent': 'GhiSoHang-Windows-Updater/1.0',
+        },
+        signal: ctrl.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get('location');
+      if (!loc) throw new Error('Chuyển hướng tải cập nhật không hợp lệ.');
+      currentUrl = new URL(loc, currentUrl).toString();
+      continue;
+    }
+
+    if (!res.ok) {
+      throw new Error(`Máy chủ trả về mã lỗi ${res.status}`);
+    }
+
+    const contentLen = Number.parseInt(res.headers.get('content-length') || '0', 10);
+    if (contentLen > maxBytes) {
+      throw new Error('Dung lượng gói cập nhật vượt giới hạn cho phép.');
+    }
+
+    const arrBuf = await res.arrayBuffer();
+    const buf = Buffer.from(arrBuf);
+    if (buf.length > maxBytes) {
+      throw new Error('Dung lượng gói cập nhật vượt giới hạn cho phép.');
+    }
+    return buf;
+  }
+  throw new Error('Quá nhiều lần chuyển hướng khi tải bản cập nhật.');
+}
+
+async function fetchRemoteUpdateManifest() {
+  const cfg = getUpdateConfig();
+  const manifestUrl = `https://github.com/${cfg.repo}/releases/latest/download/app-update.json`;
+  const buf = await fetchTrustedReleaseAsset(manifestUrl, { maxBytes: 64 * 1024, timeoutMs: 12000 });
+  const remote = JSON.parse(buf.toString('utf8'));
+  if (!remote || typeof remote !== 'object') {
+    throw new Error('Tệp thông tin bản cập nhật không hợp lệ.');
+  }
+  const sha256 = String(remote.sha256 || '').trim().toLowerCase();
+  if (!/^[a-f0-9]{64}$/.test(sha256)) {
+    throw new Error('Mã kiểm tra bản cập nhật không hợp lệ.');
+  }
+  const minShellVersion = Number.parseInt(String(remote.minShellVersion || 1), 10) || 1;
+  const setupAssetName = /^[a-zA-Z0-9._-]+\.exe$/i.test(String(remote.setupAssetName || ''))
+    ? String(remote.setupAssetName).trim()
+    : cfg.setupAssetName;
+  return {
+    cfg,
+    sha256,
+    minShellVersion,
+    version: String(remote.version || cfg.version),
+    size: Number(remote.size) || 0,
+    builtAt: String(remote.builtAt || ''),
+    setupAssetName,
+    notes: String(remote.notes || ''),
+  };
+}
+
 function setupAppProtocol() {
   protocol.handle('app', async (request) => {
     try {
       const url = new URL(request.url);
       let relPath = decodeURIComponent(url.pathname || '/');
       if (relPath === '/' || relPath === '') relPath = '/index.html';
+
+      if (relPath === '/index.html') {
+        const active = resolveActiveIndexFile();
+        currentLoadUsedHotUpdate = active.isHotUpdate;
+        currentHotSha256 = active.isHotUpdate ? active.sha256 : null;
+        if (!fs.existsSync(active.filePath)) {
+          return new Response('Not Found: index.html', {
+            status: 404,
+            headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+          });
+        }
+        const data = await fs.promises.readFile(active.filePath);
+        return new Response(data, {
+          status: 200,
+          headers: {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'no-cache',
+          },
+        });
+      }
+
       const normalized = path.normalize(relPath).replace(/^([/\\])+/, '');
       const fullPath = path.resolve(APP_DIR, normalized);
 
@@ -223,7 +437,7 @@ function createMainWindow() {
     height: 820,
     minWidth: 900,
     minHeight: 600,
-    title: 'Ghi Sổ Hàng',
+    title: WINDOW_TITLE,
     autoHideMenuBar: true,
     backgroundColor: '#fffcf4',
     ...(fs.existsSync(iconCandidate) ? { icon: iconCandidate } : {}),
@@ -269,6 +483,16 @@ function createMainWindow() {
         clearTimeout(guardTimer);
         finishQuit();
       });
+  });
+
+  win.webContents.on('did-fail-load', (_event, _errorCode, _errorDesc, validatedURL) => {
+    if (currentLoadUsedHotUpdate && String(validatedURL || '').startsWith('app://ghisohang/')) {
+      brokenHotSha256 = currentHotSha256;
+      clearHotUpdateFiles();
+      currentLoadUsedHotUpdate = false;
+      currentHotSha256 = null;
+      win.loadURL('app://ghisohang/index.html');
+    }
   });
 
   win.on('closed', () => {
@@ -440,11 +664,130 @@ function registerIpcHandlers() {
     }
     return { ok: false, error: 'Chọn chế độ máy in LAN hoặc USB trực tiếp để mở két tiền.' };
   });
+
+  ipcMain.handle('electron:confirm-update-boot', async () => {
+    brokenHotSha256 = null;
+    return { ok: true, isHotUpdate: currentLoadUsedHotUpdate, sha256: currentHotSha256 };
+  });
+
+  ipcMain.handle('electron:check-app-update', async () => {
+    try {
+      const active = resolveActiveIndexFile();
+      const remote = await fetchRemoteUpdateManifest();
+      if (remote.minShellVersion > remote.cfg.shellVersion) {
+        return {
+          ok: true,
+          updateAvailable: true,
+          kind: 'major',
+          currentVersion: active.version,
+          currentSha256: active.sha256,
+          isHotUpdated: active.isHotUpdate,
+          remoteVersion: remote.version,
+          remoteSha256: remote.sha256,
+          builtAt: remote.builtAt,
+          downloadUrl: `https://github.com/${remote.cfg.repo}/releases/download/latest/${remote.setupAssetName}`,
+          notes: remote.notes,
+        };
+      }
+      if (active.sha256 && remote.sha256 === active.sha256) {
+        return {
+          ok: true,
+          updateAvailable: false,
+          currentVersion: active.version,
+          currentSha256: active.sha256,
+          isHotUpdated: active.isHotUpdate,
+          remoteVersion: remote.version,
+          builtAt: remote.builtAt,
+        };
+      }
+      return {
+        ok: true,
+        updateAvailable: true,
+        kind: 'hot',
+        currentVersion: active.version,
+        currentSha256: active.sha256,
+        isHotUpdated: active.isHotUpdate,
+        remoteVersion: remote.version,
+        remoteSha256: remote.sha256,
+        size: remote.size,
+        builtAt: remote.builtAt,
+        notes: remote.notes,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err && err.message ? err.message : 'Không kiểm tra được bản cập nhật.',
+      };
+    }
+  });
+
+  ipcMain.handle('electron:apply-hot-update', async () => {
+    try {
+      const remote = await fetchRemoteUpdateManifest();
+      if (remote.minShellVersion > remote.cfg.shellVersion) {
+        return {
+          ok: false,
+          needMajor: true,
+          downloadUrl: `https://github.com/${remote.cfg.repo}/releases/download/latest/${remote.setupAssetName}`,
+          error: 'Phiên bản này cần tải bộ cài đặt mới.',
+        };
+      }
+      const bundleUrl = `https://github.com/${remote.cfg.repo}/releases/latest/download/app-bundle.html`;
+      const bundleBuf = await fetchTrustedReleaseAsset(bundleUrl, { maxBytes: 32 * 1024 * 1024, timeoutMs: 45000 });
+      if (bundleBuf.length < 50 * 1024) {
+        throw new Error('Gói cập nhật tải về không đầy đủ.');
+      }
+      const actualSha = crypto.createHash('sha256').update(bundleBuf).digest('hex');
+      if (actualSha !== remote.sha256) {
+        throw new Error('Gói cập nhật không khớp chữ ký kiểm tra SHA-256.');
+      }
+      const headText = bundleBuf.subarray(0, 512).toString('utf8').toLowerCase();
+      const tailText = bundleBuf.subarray(Math.max(0, bundleBuf.length - 512)).toString('utf8').toLowerCase();
+      if (!headText.includes('<!doctype html>') || !tailText.includes('</html>')) {
+        throw new Error('Nội dung gói cập nhật không hợp lệ.');
+      }
+
+      const { dir, bundle, meta, temp } = getUpdatePaths();
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(temp, bundleBuf);
+      fs.renameSync(temp, bundle);
+      fs.writeFileSync(
+        meta,
+        JSON.stringify(
+          {
+            version: remote.version,
+            shellVersion: remote.cfg.shellVersion,
+            sha256: actualSha,
+            builtAt: remote.builtAt || new Date().toISOString(),
+            installedAt: new Date().toISOString(),
+          },
+          null,
+          2
+        ) + '\n',
+        'utf8'
+      );
+      brokenHotSha256 = null;
+      return { ok: true, sha256: actualSha, version: remote.version };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err && err.message ? err.message : 'Tải bản cập nhật thất bại.',
+      };
+    }
+  });
+
+  ipcMain.handle('electron:reload-app-window', async () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      await mainWindow.loadURL('app://ghisohang/index.html');
+      return true;
+    }
+    return false;
+  });
 }
 
 app.whenReady().then(() => {
   if (process.platform === 'win32') {
-    app.setAppUserModelId('vn.ghisohang.desktop');
+    app.setAppUserModelId(APP_ID);
   }
 
   session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {

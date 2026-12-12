@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -173,21 +174,68 @@ $src.Dispose()
   }
 }
 
+function writeUpdateBundleMeta() {
+  if (!fs.existsSync(indexPath)) return;
+  let pkg = {};
+  try {
+    pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
+  } catch (_) {}
+
+  const htmlBuf = fs.readFileSync(indexPath);
+  const sha256 = crypto.createHash("sha256").update(htmlBuf).digest("hex");
+  const version = String(pkg.version || "1.0.0");
+  const shellVersion = Number(pkg.gshUpdate && pkg.gshUpdate.shellVersion) || 1;
+  const setupAssetName =
+    (pkg.gshUpdate && pkg.gshUpdate.setupAssetName) ||
+    (pkg.build && pkg.build.nsis && pkg.build.nsis.artifactName
+      ? String(pkg.build.nsis.artifactName).replace("${version}", version).replace("${arch}", "x64").replace("${ext}", "exe")
+      : "GhiSoHang-Setup-1.0.0-x64.exe");
+  const builtAt = new Date().toISOString();
+
+  fs.writeFileSync(
+    path.join(appDir, "build-meta.json"),
+    JSON.stringify({ version, shellVersion, sha256, builtAt }, null, 2) + "\n",
+    "utf8"
+  );
+
+  const distUpdateDir = path.join(root, "dist-update");
+  fs.mkdirSync(distUpdateDir, { recursive: true });
+  fs.copyFileSync(indexPath, path.join(distUpdateDir, "app-bundle.html"));
+  fs.writeFileSync(
+    path.join(distUpdateDir, "app-update.json"),
+    JSON.stringify(
+      {
+        version,
+        minShellVersion: shellVersion,
+        sha256,
+        size: htmlBuf.length,
+        builtAt,
+        setupAssetName,
+      },
+      null,
+      2
+    ) + "\n",
+    "utf8"
+  );
+  console.log("Đã tạo gói cập nhật nhẹ dist-update/app-update.json (" + sha256.slice(0, 12) + ").");
+}
+
 function checkVisnamTemplates() {
-  const expected = ["Hoadon_FileMau.xlsx", "Hoadon_CK_FileMau.xlsx"];
+  const expected = ["HoadonBH_FileMau.xlsx", "Hoadon_FileMau.xlsx", "Hoadon_CK_FileMau.xlsx"];
   const missing = expected.filter((f) => !fs.existsSync(path.join(templatesDir, f)));
   if (missing.length > 0) {
     console.warn("\n[LƯU Ý] Thư mục app/templates/ còn thiếu các file mẫu Visnam:");
     for (const f of missing) {
       console.warn("  - app/templates/" + f);
     }
-    console.warn("Hãy chép 2 file mẫu Excel này vào thư mục app/templates/ trước khi chạy npm run build nếu cần tải mẫu offline trong app.\n");
+    console.warn("Hãy chép 3 file mẫu Excel này vào thư mục app/templates/ trước khi chạy npm run build nếu cần tải mẫu offline trong app.\n");
   }
 }
 
 async function main() {
   await bundleOfflineLibs();
   buildAppIcon();
+  writeUpdateBundleMeta();
   checkVisnamTemplates();
   console.log("Hoàn tất chuẩn bị! Chạy thử: npm start  |  Đóng gói .exe: npm run build");
 }

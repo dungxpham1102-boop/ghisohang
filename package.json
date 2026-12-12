@@ -14,6 +14,11 @@
     "electron": "^32.2.5",
     "electron-builder": "^25.1.8"
   },
+  "gshUpdate": {
+    "repo": "dungxpham1102-boop/ghisohang",
+    "setupAssetName": "GhiSoHang-Setup-1.0.0-x64.exe",
+    "shellVersion": 1
+  },
   "build": {
     "appId": "vn.ghisohang.desktop",
     "productName": "Ghi So Hang",

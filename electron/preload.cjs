@@ -14,4 +14,8 @@ contextBridge.exposeInMainWorld('ElectronApp', {
   printLanEscPos: (opts) => ipcRenderer.invoke('electron:print-lan-escpos', opts),
   printUsbRawEscPos: (opts) => ipcRenderer.invoke('electron:print-usb-raw-escpos', opts),
   openCashDrawer: (opts) => ipcRenderer.invoke('electron:open-cash-drawer', opts),
+  checkAppUpdate: () => ipcRenderer.invoke('electron:check-app-update'),
+  applyHotUpdate: () => ipcRenderer.invoke('electron:apply-hot-update'),
+  reloadAppWindow: () => ipcRenderer.invoke('electron:reload-app-window'),
+  confirmUpdateBoot: () => ipcRenderer.invoke('electron:confirm-update-boot'),
 });
