@@ -291,43 +291,43 @@ function isAllowedGitHubHttpsUrl(rawUrl) {
     const u = new URL(String(rawUrl || ''));
     if (u.protocol !== 'https:') return false;
     const host = u.hostname.toLowerCase();
-    return host === 'github.com' || host.endsWith('.githubusercontent.com');
+    return host === 'github.com' || host.endsWith('.github.com') || host.endsWith('.githubusercontent.com');
   } catch (_) {
     return false;
   }
 }
 
 async function fetchTrustedReleaseAsset(initialUrl, { maxBytes = 32 * 1024 * 1024, timeoutMs = 20000 } = {}) {
-  let currentUrl = String(initialUrl || '');
-  for (let hop = 0; hop < 8; hop++) {
-    if (!isAllowedGitHubHttpsUrl(currentUrl)) {
-      throw new Error('Địa chỉ tải bản cập nhật không hợp lệ.');
-    }
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-    let res;
-    try {
-      res = await electronNet.fetch(currentUrl, {
-        method: 'GET',
-        redirect: 'manual',
-        cache: 'no-store',
-        headers: {
-          'User-Agent': 'GhiSoHang-Windows-Updater/1.0',
-        },
-        signal: ctrl.signal,
-      });
-    } finally {
-      clearTimeout(timer);
-    }
+  const targetUrl = String(initialUrl || '');
+  if (!isAllowedGitHubHttpsUrl(targetUrl)) {
+    throw new Error('Địa chỉ tải bản cập nhật không hợp lệ.');
+  }
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await electronNet.fetch(targetUrl, {
+      method: 'GET',
+      redirect: 'follow',
+      cache: 'no-store',
+      headers: {
+        'User-Agent': 'GhiSoHang-Windows-Updater/1.0',
+      },
+      signal: ctrl.signal,
+    });
 
-    if (res.status >= 300 && res.status < 400) {
-      const loc = res.headers.get('location');
-      if (!loc) throw new Error('Chuyển hướng tải cập nhật không hợp lệ.');
-      currentUrl = new URL(loc, currentUrl).toString();
-      continue;
+    if (res.url) {
+      if (!isAllowedGitHubHttpsUrl(res.url)) {
+        throw new Error('Địa chỉ tải bản cập nhật không hợp lệ.');
+      }
+      if (/^https:\/\/github\.com\/login\b/i.test(res.url)) {
+        throw new Error('Kho phát hành GitHub đang ở chế độ riêng tư nên chưa kiểm tra cập nhật tự động được.');
+      }
     }
 
     if (!res.ok) {
+      if (res.status === 404) {
+        throw new Error('Chưa tìm thấy bản cập nhật trên GitHub (404).');
+      }
       throw new Error(`Máy chủ trả về mã lỗi ${res.status}`);
     }
 
@@ -342,8 +342,9 @@ async function fetchTrustedReleaseAsset(initialUrl, { maxBytes = 32 * 1024 * 102
       throw new Error('Dung lượng gói cập nhật vượt giới hạn cho phép.');
     }
     return buf;
+  } finally {
+    clearTimeout(timer);
   }
-  throw new Error('Quá nhiều lần chuyển hướng khi tải bản cập nhật.');
 }
 
 async function fetchRemoteUpdateManifest() {
