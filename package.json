@@ -17,7 +17,7 @@
   "gshUpdate": {
     "repo": "dungxpham1102-boop/ghisohang",
     "setupAssetName": "GhiSoHang-Setup-1.0.0-x64.exe",
-    "shellVersion": 1
+    "shellVersion": 2
   },
   "build": {
     "appId": "vn.ghisohang.desktop",
