@@ -448,6 +448,7 @@ function createMainWindow() {
       nodeIntegration: false,
       sandbox: false,
       spellcheck: false,
+      plugins: true,
     },
   });
 
@@ -555,14 +556,7 @@ function registerIpcHandlers() {
     }
   });
 
-  ipcMain.handle('electron:print-html', async (_event, opts) => {
-    const html = String((opts && opts.html) || '');
-    if (!html) return { ok: false, error: 'Nội dung in rỗng.' };
-
-    const deviceName = String((opts && opts.deviceName) || '').trim();
-    const silent = Boolean(opts && opts.silent && deviceName);
-    const landscape = Boolean(opts && opts.landscape);
-
+  async function renderHtmlInHiddenWindow(html, winDims, runFn) {
     const tmpFile = path.join(
       app.getPath('temp'),
       `gsh-print-${Date.now()}-${Math.random().toString(36).slice(2)}.html`
@@ -573,8 +567,8 @@ function registerIpcHandlers() {
     try {
       printWin = new BrowserWindow({
         show: false,
-        width: 900,
-        height: 1100,
+        width: (winDims && winDims.width) || 900,
+        height: (winDims && winDims.height) || 1100,
         webPreferences: {
           sandbox: false,
           contextIsolation: true,
@@ -589,31 +583,7 @@ function registerIpcHandlers() {
         ]).then(() => new Promise(res => setTimeout(res, 120)));
       `);
 
-      const printOptions = {
-        silent,
-        printBackground: true,
-        preferCSSPageSize: true,
-        landscape,
-      };
-      if (deviceName) {
-        printOptions.deviceName = deviceName;
-      }
-
-      const result = await new Promise((resolve) => {
-        printWin.webContents.print(printOptions, (success, failureReason) => {
-          if (success) {
-            resolve({ ok: true });
-          } else {
-            const reason = String(failureReason || 'Printing failed');
-            const canceled = /cancel/i.test(reason);
-            resolve({ ok: false, canceled, error: reason });
-          }
-        });
-      });
-
-      return result;
-    } catch (err) {
-      return { ok: false, error: err && err.message ? err.message : 'Lỗi khởi tạo trang in.' };
+      return await runFn(printWin);
     } finally {
       if (printWin && !printWin.isDestroyed()) {
         try {
@@ -621,6 +591,97 @@ function registerIpcHandlers() {
         } catch (_) {}
       }
       fs.promises.unlink(tmpFile).catch(() => {});
+    }
+  }
+
+  ipcMain.handle('electron:print-html', async (_event, opts) => {
+    const html = String((opts && opts.html) || '');
+    if (!html) return { ok: false, error: 'Nội dung in rỗng.' };
+
+    const deviceName = String((opts && opts.deviceName) || '').trim();
+    const silent = Boolean(opts && opts.silent && deviceName);
+    const landscape = Boolean(opts && opts.landscape);
+
+    try {
+      return await renderHtmlInHiddenWindow(html, { width: 900, height: 1100 }, async (printWin) => {
+        const printOptions = {
+          silent,
+          printBackground: true,
+          preferCSSPageSize: true,
+          landscape,
+        };
+        if (deviceName) {
+          printOptions.deviceName = deviceName;
+        }
+
+        return await new Promise((resolve) => {
+          printWin.webContents.print(printOptions, (success, failureReason) => {
+            if (success) {
+              resolve({ ok: true });
+            } else {
+              const reason = String(failureReason || 'Printing failed');
+              const canceled = /cancel/i.test(reason);
+              resolve({ ok: false, canceled, error: reason });
+            }
+          });
+        });
+      });
+    } catch (err) {
+      return { ok: false, error: err && err.message ? err.message : 'Lỗi khởi tạo trang in.' };
+    }
+  });
+
+  ipcMain.handle('electron:print-preview', async (_event, opts) => {
+    const html = String((opts && opts.html) || '');
+    if (!html) return { ok: false, error: 'Nội dung xem trước rỗng.' };
+
+    const landscape = Boolean(opts && opts.landscape);
+    const pageSize = opts && opts.pageSize ? opts.pageSize : undefined;
+    const rollWidthMm = Number(opts && opts.rollWidthMm) || 0;
+    const winWidth = rollWidthMm > 0 ? Math.max(180, Math.round((rollWidthMm * 96) / 25.4)) : 900;
+
+    try {
+      return await renderHtmlInHiddenWindow(html, { width: winWidth, height: 1100 }, async (printWin) => {
+        let pdfBuffer;
+        if (rollWidthMm > 0) {
+          const pxHeight = await printWin.webContents.executeJavaScript(
+            'Math.max(document.documentElement ? document.documentElement.scrollHeight : 0, document.body ? document.body.scrollHeight : 0)'
+          );
+          const heightInches = Math.max(2.5, Math.min(120, Math.ceil(((Number(pxHeight) || 300) / 96 + 0.25) * 100) / 100));
+          pdfBuffer = await printWin.webContents.printToPDF({
+            printBackground: true,
+            preferCSSPageSize: false,
+            margins: { marginType: 'none' },
+            pageSize: {
+              width: Math.max(1.5, rollWidthMm / 25.4),
+              height: heightInches,
+            },
+            landscape,
+          });
+        } else {
+          const pdfOptions = {
+            printBackground: true,
+            preferCSSPageSize: true,
+            landscape,
+          };
+          if (pageSize) {
+            pdfOptions.pageSize = pageSize;
+          }
+          try {
+            pdfBuffer = await printWin.webContents.printToPDF(pdfOptions);
+          } catch (_) {
+            pdfBuffer = await printWin.webContents.printToPDF({
+              printBackground: true,
+              preferCSSPageSize: false,
+              pageSize: pageSize || 'A4',
+              landscape,
+            });
+          }
+        }
+        return { ok: true, pdfBase64: pdfBuffer.toString('base64') };
+      });
+    } catch (err) {
+      return { ok: false, error: err && err.message ? err.message : 'Lỗi tạo bản xem trước PDF.' };
     }
   });
 

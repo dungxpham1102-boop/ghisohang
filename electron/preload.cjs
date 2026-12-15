@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld('ElectronApp', {
   openExternal: (url) => ipcRenderer.invoke('electron:open-external', url),
   getPrinters: () => ipcRenderer.invoke('electron:get-printers'),
   printHtml: (opts) => ipcRenderer.invoke('electron:print-html', opts),
+  printPreview: (opts) => ipcRenderer.invoke('electron:print-preview', opts),
   printLanEscPos: (opts) => ipcRenderer.invoke('electron:print-lan-escpos', opts),
   printUsbRawEscPos: (opts) => ipcRenderer.invoke('electron:print-usb-raw-escpos', opts),
   openCashDrawer: (opts) => ipcRenderer.invoke('electron:open-cash-drawer', opts),
